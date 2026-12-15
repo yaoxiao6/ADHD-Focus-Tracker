@@ -45,7 +45,21 @@ MIGRATIONS = [
         PRIMARY KEY (task_id, tag_id)
     );
     """,
+    # 3: boxes (vertically stacked groups of cards) + manual card order
+    """
+    CREATE TABLE boxes (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT NOT NULL,
+        position   INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    ALTER TABLE tasks ADD COLUMN box_id INTEGER REFERENCES boxes(id);
+    ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+    UPDATE tasks SET position = CASE WHEN is_system = 1 THEN 0 ELSE id END;
+    """,
 ]
+
+DEFAULT_BOX_NAME = "Tasks"
 
 
 class DBError(Exception):
@@ -63,6 +77,7 @@ def connect(path):
     conn.execute("PRAGMA journal_mode = WAL")
     migrate(conn)
     ensure_relax(conn)
+    ensure_boxes(conn)
     return conn
 
 
@@ -116,7 +131,7 @@ def list_tasks(conn, include_archived=False):
     sql = "SELECT * FROM tasks"
     if not include_archived:
         sql += " WHERE archived_at IS NULL"
-    sql += " ORDER BY is_system DESC, id"
+    sql += " ORDER BY position, id"
     tag_map = task_tag_map(conn)
     return [dict(r, tag_ids=tag_map.get(r["id"], [])) for r in conn.execute(sql)]
 
@@ -130,14 +145,17 @@ def get_task(conn, task_id):
     return dict(row, tag_ids=tag_ids)
 
 
-def create_task(conn, name, color, ts=None):
+def create_task(conn, name, color, ts=None, box_id=None):
+    """New tasks go to the end of `box_id` (default: the last box)."""
     name = (name or "").strip()
     if not name:
         raise DBError("name required")
+    box_id = get_box(conn, box_id)["id"] if box_id is not None else list_boxes(conn)[-1]["id"]
     try:
         cur = conn.execute(
-            "INSERT INTO tasks (name, color, created_at) VALUES (?, ?, ?)",
-            (name, color or "#4f7cff", now() if ts is None else ts),
+            """INSERT INTO tasks (name, color, created_at, box_id, position)
+               VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE box_id = ?))""",
+            (name, color or "#4f7cff", now() if ts is None else ts, box_id, box_id),
         )
     except sqlite3.IntegrityError:
         raise DBError(f"a task named '{name}' already exists")
@@ -182,6 +200,111 @@ def archive_task(conn, task_id, ts=None):
         conn.execute("ROLLBACK")
         raise
     return get_task(conn, task_id)
+
+
+# ---------- boxes (layout) ----------
+# Every task (archived ones too) belongs to exactly one box. There is always at least one box.
+
+def _tx_plain(conn, fn):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        out = fn()
+        conn.execute("COMMIT")
+        return out
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def ensure_boxes(conn, ts=None):
+    def run():
+        if conn.execute("SELECT 1 FROM boxes").fetchone() is None:
+            conn.execute("INSERT INTO boxes (name, position, created_at) VALUES (?, 0, ?)",
+                         (DEFAULT_BOX_NAME, now() if ts is None else ts))
+        first = conn.execute("SELECT id FROM boxes ORDER BY position, id LIMIT 1").fetchone()["id"]
+        conn.execute("UPDATE tasks SET box_id = ? WHERE box_id IS NULL OR box_id NOT IN (SELECT id FROM boxes)",
+                     (first,))
+    _tx_plain(conn, run)
+
+
+def list_boxes(conn):
+    return [dict(r) for r in conn.execute("SELECT * FROM boxes ORDER BY position, id")]
+
+
+def get_box(conn, box_id):
+    row = conn.execute("SELECT * FROM boxes WHERE id = ?", (box_id,)).fetchone()
+    if row is None:
+        raise DBError("box not found")
+    return dict(row)
+
+
+def create_box(conn, name, ts=None):
+    """Appends a box under the last one."""
+    name = (name or "").strip()
+    if not name:
+        raise DBError("name required")
+    cur = conn.execute(
+        """INSERT INTO boxes (name, position, created_at)
+           VALUES (?, (SELECT COALESCE(MAX(position), -1) + 1 FROM boxes), ?)""",
+        (name, now() if ts is None else ts),
+    )
+    return get_box(conn, cur.lastrowid)
+
+
+def update_box(conn, box_id, name):
+    get_box(conn, box_id)
+    name = (name or "").strip()
+    if not name:
+        raise DBError("name required")
+    conn.execute("UPDATE boxes SET name = ? WHERE id = ?", (name, box_id))
+    return get_box(conn, box_id)
+
+
+def delete_box(conn, box_id):
+    """Deletes a box; its cards move to the end of the box above (or below, for the top box)."""
+    box = get_box(conn, box_id)
+    boxes = list_boxes(conn)
+    if len(boxes) == 1:
+        raise DBError("cannot delete the only box")
+    i = [b["id"] for b in boxes].index(box_id)
+    target = boxes[i - 1 if i > 0 else 1]["id"]
+
+    def run():
+        base = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 AS p FROM tasks WHERE box_id = ?",
+                            (target,)).fetchone()["p"]
+        conn.execute("UPDATE tasks SET box_id = ?, position = position + ? WHERE box_id = ?",
+                     (target, base, box_id))
+        conn.execute("DELETE FROM boxes WHERE id = ?", (box_id,))
+    _tx_plain(conn, run)
+    return box
+
+
+def set_layout(conn, layout):
+    """layout = [{id: box_id, task_ids: [...]}, ...] top to bottom.
+
+    Must name every box and every active task exactly once. Sets box order, which box
+    each card is in, and card order within each box.
+    """
+    try:
+        box_ids = [int(b["id"]) for b in layout]
+        task_lists = [[int(t) for t in b["task_ids"]] for b in layout]
+    except (KeyError, TypeError, ValueError):
+        raise DBError("layout must be a list of {id, task_ids}")
+    all_tasks = [t for ts in task_lists for t in ts]
+    have_boxes = {b["id"] for b in list_boxes(conn)}
+    have_tasks = {t["id"] for t in list_tasks(conn)}
+    if len(set(box_ids)) != len(box_ids) or set(box_ids) != have_boxes:
+        raise DBError("layout is out of date (boxes changed); reload")
+    if len(set(all_tasks)) != len(all_tasks) or set(all_tasks) != have_tasks:
+        raise DBError("layout is out of date (cards changed); reload")
+
+    def run():
+        for bpos, (bid, tids) in enumerate(zip(box_ids, task_lists)):
+            conn.execute("UPDATE boxes SET position = ? WHERE id = ?", (bpos, bid))
+            conn.executemany("UPDATE tasks SET box_id = ?, position = ? WHERE id = ?",
+                             [(bid, tpos, tid) for tpos, tid in enumerate(tids)])
+    _tx_plain(conn, run)
+    return {"boxes": list_boxes(conn), "tasks": list_tasks(conn)}
 
 
 # ---------- tags ----------

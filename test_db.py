@@ -203,5 +203,86 @@ class DBTest(unittest.TestCase):
         self.assertEqual(self.open_count(), 1)
 
 
+
+class BoxTest(unittest.TestCase):
+    def setUp(self):
+        self.c = db.connect(":memory:")
+        self.a = db.create_task(self.c, "A", "#f00")["id"]
+        self.b = db.create_task(self.c, "B", "#0f0")["id"]
+        self.R = db.relax_id(self.c)
+
+    def layout(self):
+        tasks = db.list_tasks(self.c)
+        return [(b["name"], [t["id"] for t in tasks if t["box_id"] == b["id"]]) for b in db.list_boxes(self.c)]
+
+    def test_default_box_holds_everything_in_creation_order(self):
+        self.assertEqual(self.layout(), [("Tasks", [self.R, self.a, self.b])])
+
+    def test_new_task_goes_to_last_box_or_given_box(self):
+        first = db.list_boxes(self.c)[0]["id"]
+        db.create_box(self.c, "Later")
+        c = db.create_task(self.c, "C", "#00f")["id"]
+        d = db.create_task(self.c, "D", "#00f", box_id=first)["id"]
+        self.assertEqual(self.layout(), [("Tasks", [self.R, self.a, self.b, d]), ("Later", [c])])
+
+    def test_set_layout_reorders_boxes_and_cards(self):
+        x = db.list_boxes(self.c)[0]["id"]
+        y = db.create_box(self.c, "Y")["id"]
+        db.set_layout(self.c, [{"id": y, "task_ids": [self.b, self.R]}, {"id": x, "task_ids": [self.a]}])
+        self.assertEqual(self.layout(), [("Y", [self.b, self.R]), ("Tasks", [self.a])])
+
+    def test_set_layout_rejects_incomplete(self):
+        x = db.list_boxes(self.c)[0]["id"]
+        with self.assertRaises(db.DBError):
+            db.set_layout(self.c, [{"id": x, "task_ids": [self.a, self.b]}])  # Relax missing
+        y = db.create_box(self.c, "Y")["id"]
+        with self.assertRaises(db.DBError):
+            db.set_layout(self.c, [{"id": x, "task_ids": [self.R, self.a, self.b]}])  # box Y missing
+        with self.assertRaises(db.DBError):
+            db.set_layout(self.c, [{"id": x, "task_ids": [self.R, self.a, self.a]},
+                                   {"id": y, "task_ids": [self.b]}])
+
+    def test_delete_box_moves_cards_up(self):
+        x = db.list_boxes(self.c)[0]["id"]
+        y = db.create_box(self.c, "Y")["id"]
+        db.set_layout(self.c, [{"id": x, "task_ids": [self.R]}, {"id": y, "task_ids": [self.a, self.b]}])
+        db.delete_box(self.c, y)
+        self.assertEqual(self.layout(), [("Tasks", [self.R, self.a, self.b])])
+        with self.assertRaises(db.DBError):
+            db.delete_box(self.c, x)  # only box
+
+    def test_delete_top_box_moves_cards_down(self):
+        x = db.list_boxes(self.c)[0]["id"]
+        y = db.create_box(self.c, "Y")["id"]
+        db.set_layout(self.c, [{"id": x, "task_ids": [self.R, self.a]}, {"id": y, "task_ids": [self.b]}])
+        db.delete_box(self.c, x)
+        self.assertEqual(self.layout(), [("Y", [self.b, self.R, self.a])])
+
+    def test_archived_task_keeps_box_and_layout_ignores_it(self):
+        x = db.list_boxes(self.c)[0]["id"]
+        db.archive_task(self.c, self.b)
+        db.set_layout(self.c, [{"id": x, "task_ids": [self.a, self.R]}])
+        self.assertEqual(self.layout(), [("Tasks", [self.a, self.R])])
+
+    def test_migration_from_v2_puts_existing_tasks_in_default_box(self):
+        c = sqlite3.connect(":memory:", isolation_level=None)
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE schema_version (v INTEGER NOT NULL)")
+        c.execute("INSERT INTO schema_version VALUES (0)")
+        for sql in db.MIGRATIONS[:2]:
+            for stmt in sql.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+        c.execute("UPDATE schema_version SET v = 2")
+        c.execute("INSERT INTO tasks (name, color, is_system, created_at) VALUES ('Work', '#000', 0, 0)")
+        c.execute("INSERT INTO tasks (name, color, is_system, created_at) VALUES ('Relax', '#000', 1, 0)")
+        c.execute("INSERT INTO sessions (task_id, start_ts) VALUES (2, 0)")
+        db.migrate(c)
+        db.ensure_relax(c)
+        db.ensure_boxes(c)
+        self.assertEqual([t["name"] for t in db.list_tasks(c)], ["Relax", "Work"])
+        self.assertEqual({t["box_id"] for t in db.list_tasks(c)}, {db.list_boxes(c)[0]["id"]})
+
+
 if __name__ == "__main__":
     unittest.main()

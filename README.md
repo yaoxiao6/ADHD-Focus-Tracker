@@ -4,6 +4,14 @@ One stopwatch per task. Exactly one is running at any moment: starting a task st
 previous one, and **Stop all** switches to the always-on **Relax** stopwatch. Every switch is
 logged to a local SQLite file (`focus.db`) with second precision.
 
+**Boxes**: cards live in boxes stacked top to bottom. Everything is arranged by dragging:
+
+- Drag a card to reorder it, or drop it into another box. A dashed slot shows where it will land; Esc cancels.
+- Drag a box by its header to move it up or down.
+- **+ New box** adds one under the last box. Double-click a box name (or ✎) to rename it.
+- Deleting a box moves its cards to the box above (or below, for the top box). The last box can't be deleted.
+- Each box has its own "New task…" card, and its header shows that box's total for today.
+
 **Tags** (left panel): create, rename (double-click or ✎), recolor, delete. Give each task card any
 number of tags with its `+ tag` chip. **Analytics group time by tag, not by task:**
 
@@ -79,6 +87,7 @@ tasks(id, name, color, is_system, created_at, archived_at)  -- Relax: is_system=
 sessions(id, task_id, start_ts, end_ts)                      -- end_ts NULL = running (exactly one)
 tags(id, name UNIQUE NOCASE, color, created_at)
 task_tags(task_id, tag_id)                                   -- many-to-many; cascades on tag delete
+boxes(id, name, position, created_at)                        -- tasks.box_id, tasks.position = layout
 schema_version(v)
 ```
 
@@ -103,6 +112,12 @@ import sqlite3, pandas as pd
 df = pd.read_sql("SELECT s.*, t.name FROM sessions s JOIN tasks t ON t.id=s.task_id",
                  sqlite3.connect("focus.db"))
 ```
+
+## Layout API
+
+- `POST /api/boxes {name}`, `PATCH /api/boxes/:id {name}`, `DELETE /api/boxes/:id`.
+- `PUT /api/layout {boxes: [{id, task_ids}]}` sets box order and each box's card order in one go.
+  It must list every box and every active task exactly once; otherwise it is rejected as out of date.
 
 ## History editing API
 

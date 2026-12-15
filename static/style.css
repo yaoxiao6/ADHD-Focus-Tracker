@@ -196,3 +196,36 @@ button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--dan
 .hist-list tbody tr:hover { background: var(--bg); }
 .hist-list tr.relax-row td { color: var(--muted); }
 .hist-list tr.selected { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+
+/* ---- boxes + drag to arrange (v0.0.4) ---- */
+.boxes { display: flex; flex-direction: column; gap: 14px; }
+.box {
+  background: color-mix(in srgb, var(--surface) 45%, var(--bg)); border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 4px); padding: 8px 12px 12px;
+}
+.box.dragging { opacity: .4; }
+.box-head { display: flex; align-items: center; gap: 8px; min-height: 34px; margin-bottom: 6px; cursor: grab; }
+.box-head:active { cursor: grabbing; }
+.box-head:hover .actions { opacity: 1; }
+.grip { color: var(--muted); font-size: 14px; letter-spacing: -1px; opacity: .6; }
+.box-head:hover .grip { opacity: 1; }
+.box-name { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; cursor: text; }
+.box-total { flex: 1; font-size: 12px; }
+.box-head .rename { flex: 1; max-width: 280px; }
+.box-empty {
+  display: flex; align-items: center; justify-content: center; min-height: 64px;
+  border: 1px dashed var(--border); border-radius: var(--radius);
+}
+.card[draggable="true"]:active { cursor: grabbing; }
+.card.dragging { opacity: .3; }
+.card.placeholder {
+  cursor: default; border: 2px dashed var(--accent); border-left-width: 2px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent); box-shadow: none;
+}
+.is-dragging .card:hover { box-shadow: none; }
+.is-dragging .actions { opacity: 0 !important; }
+.add-box {
+  display: block; width: 100%; margin-top: 14px; padding: 10px; border-style: dashed;
+  background: transparent; color: var(--muted); border-radius: calc(var(--radius) + 4px);
+}
+.add-box:hover { color: var(--text); }

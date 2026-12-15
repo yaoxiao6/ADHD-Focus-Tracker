@@ -45,6 +45,7 @@ def get_state(conn, q, body):
         "now": t,
         "tasks": db.list_tasks(conn),
         "tags": db.list_tags(conn),
+        "boxes": db.list_boxes(conn),
         "running": db.running(conn),
         "today": db.totals_in_range(conn, day_start, day_end, t),
     }
@@ -52,7 +53,7 @@ def get_state(conn, q, body):
 
 @route("POST", r"/api/tasks")
 def create_task(conn, q, body):
-    return db.create_task(conn, body.get("name"), body.get("color"))
+    return db.create_task(conn, body.get("name"), body.get("color"), box_id=body.get("box_id"))
 
 
 @route("PATCH", r"/api/tasks/(\d+)")
@@ -68,6 +69,26 @@ def delete_task(conn, q, body, tid):
 @route("PUT", r"/api/tasks/(\d+)/tags")
 def set_task_tags(conn, q, body, tid):
     return db.set_task_tags(conn, int(tid), body.get("tag_ids"))
+
+
+@route("POST", r"/api/boxes")
+def create_box(conn, q, body):
+    return db.create_box(conn, body.get("name"))
+
+
+@route("PATCH", r"/api/boxes/(\d+)")
+def update_box(conn, q, body, bid):
+    return db.update_box(conn, int(bid), body.get("name"))
+
+
+@route("DELETE", r"/api/boxes/(\d+)")
+def delete_box(conn, q, body, bid):
+    return db.delete_box(conn, int(bid))
+
+
+@route("PUT", r"/api/layout")
+def set_layout(conn, q, body):
+    return db.set_layout(conn, body.get("boxes"))
 
 
 @route("POST", r"/api/tags")

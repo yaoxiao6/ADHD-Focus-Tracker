@@ -15,7 +15,12 @@ window.FT = window.FT || {};
 
   FT.api = {
     state: (dayStart, dayEnd) => req("GET", `/api/state?day_start=${dayStart}&day_end=${dayEnd}`),
-    createTask: (name, color) => req("POST", "/api/tasks", { name, color }),
+    createTask: (name, color, boxId) => req("POST", "/api/tasks", { name, color, box_id: boxId }),
+    createBox: (name) => req("POST", "/api/boxes", { name }),
+    updateBox: (id, patch) => req("PATCH", `/api/boxes/${id}`, patch),
+    deleteBox: (id) => req("DELETE", `/api/boxes/${id}`),
+    // boxes: [{id, task_ids}] top to bottom; must list every box and active task once
+    setLayout: (boxes) => req("PUT", "/api/layout", { boxes }),
     updateTask: (id, patch) => req("PATCH", `/api/tasks/${id}`, patch),
     archiveTask: (id) => req("DELETE", `/api/tasks/${id}`),
     setTaskTags: (id, tagIds) => req("PUT", `/api/tasks/${id}/tags`, { tag_ids: tagIds }),
